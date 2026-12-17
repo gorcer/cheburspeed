@@ -260,3 +260,24 @@ def test_managers_share_the_local_socks_port() -> None:
     xray = XrayManager(socks_host="127.0.0.1", socks_port=1080)
     awg = AwgManager(socks_host="127.0.0.1", socks_port=1080)
     assert xray.socks_url == awg.socks_url
+
+
+async def test_socks_port_conflict_is_reported_as_local_failure() -> None:
+    from xspeed_probe.xray import SocksPortConflictError
+
+    class _Conflicted(_RecordingTunnel):
+        async def wait_ready(self, task_id: int) -> bool:
+            raise SocksPortConflictError("127.0.0.1:1080 is held by a non-SOCKS5 listener")
+
+    tunnel = _Conflicted()
+    speed, error = await _run_task(
+        9,
+        VLESS_LINK,
+        settings=_settings(),
+        xray=tunnel,  # type: ignore[arg-type]
+        awg=_RecordingTunnel(),  # type: ignore[arg-type]
+        protocol="vless",
+    )
+    assert speed is None
+    assert error is not None and error.startswith("probe_port_conflict:")
+    assert tunnel.terminated == [9]

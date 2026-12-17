@@ -75,6 +75,7 @@ PROBE_CONFIG_VARS=(
     PROBE_SERVER_URL
     PROBE_SPEEDTEST_URL
     PROBE_NETWORK_INTERFACE
+    PROBE_SOCKS_PORT
 )
 
 _reset_probe_env() {
@@ -128,6 +129,11 @@ _apply_defaults() {
     # unset by default so the existing single-probe deployment keeps
     # working without any change to .env.
     : "${PROBE_NETWORK_INTERFACE:=}"
+    # Loopback SOCKS5 port of the probe's own xray/awgsocks (host network
+    # namespace). Empty keeps the image default (1080), which collides
+    # with other host services (DAT-1711: efc-mailcatcher HTTP UI on
+    # 127.0.0.1:1080). Probes of one host must use distinct ports.
+    : "${PROBE_SOCKS_PORT:=}"
 }
 
 # Switch to another probe config (`--env-file`): drop everything the
@@ -203,6 +209,7 @@ _probe_print_config() {
 		   image:        $PROBE_IMAGE
 		   container:    $PROBE_CONTAINER
 		   net iface:    ${PROBE_NETWORK_INTERFACE:-<default>}
+		   socks port:   ${PROBE_SOCKS_PORT:-<default 1080>}
 		INFO
 }
 
@@ -221,6 +228,13 @@ _probe_run_container() {
         netif_args=(-e NETWORK_INTERFACE="$PROBE_NETWORK_INTERFACE")
     fi
 
+    local socks_args=()
+    if [[ -n "${PROBE_SOCKS_PORT:-}" ]]; then
+        [[ "$PROBE_SOCKS_PORT" =~ ^[0-9]+$ ]] \
+            || fail "PROBE_SOCKS_PORT must be a number, got: $PROBE_SOCKS_PORT"
+        socks_args=(-e XRAY_SOCKS_PORT="$PROBE_SOCKS_PORT")
+    fi
+
     docker run -d \
         --name "$PROBE_CONTAINER" \
         --network=host \
@@ -233,6 +247,7 @@ _probe_run_container() {
         -e SPEEDTEST_URL="$PROBE_SPEEDTEST_URL" \
         -e LOG_LEVEL="$LOG_LEVEL" \
         "${netif_args[@]}" \
+        "${socks_args[@]}" \
         "$PROBE_IMAGE" >/dev/null
 }
 

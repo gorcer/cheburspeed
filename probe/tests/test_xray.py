@@ -86,3 +86,72 @@ def test_parse_uri_requires_host() -> None:
 def test_parse_uri_requires_port() -> None:
     with pytest.raises(VlessUriError, match="missing port"):
         VlessEndpoint.from_uri("vless://00000000-0000-0000-0000-000000000000@example.com")
+
+
+class _FakeProc:
+    def __init__(self, returncode: int | None) -> None:
+        self.returncode = returncode
+
+    def poll(self) -> int | None:
+        return self.returncode
+
+
+async def test_wait_ready_rejects_foreign_http_listener() -> None:
+    import asyncio
+
+    from xspeed_probe.xray import SocksPortConflictError, XrayManager
+
+    async def _http(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(3)
+        writer.write(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(_http, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    manager = XrayManager(socks_port=port, ready_timeout=3.0, poll_interval=0.05)
+    proc = _FakeProc(None)
+    manager._processes[1] = proc  # noqa: SLF001
+    try:
+        with pytest.raises(SocksPortConflictError):
+            await manager.wait_ready(1)
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_wait_ready_accepts_socks5_listener() -> None:
+    import asyncio
+
+    from xspeed_probe.xray import XrayManager
+
+    async def _socks(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.read(3)
+        writer.write(b"\x05\x00")
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(_socks, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    manager = XrayManager(socks_port=port, ready_timeout=3.0, poll_interval=0.05)
+    proc = _FakeProc(None)
+    manager._processes[1] = proc  # noqa: SLF001
+    try:
+        assert await manager.wait_ready(1) is True
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+async def test_wait_ready_false_when_xray_exits_and_port_closed() -> None:
+    import socket
+
+    from xspeed_probe.xray import XrayManager
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    manager = XrayManager(socks_port=port, ready_timeout=3.0, poll_interval=0.05)
+    proc = _FakeProc(1)
+    manager._processes[1] = proc  # noqa: SLF001
+    assert await manager.wait_ready(1) is False

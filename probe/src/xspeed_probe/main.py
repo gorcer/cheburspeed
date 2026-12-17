@@ -39,7 +39,7 @@ from xspeed_probe.netif import (
 )
 from xspeed_probe.speedtest import SpeedtestError, measure
 from xspeed_probe.wsclient import DEFAULT_PROTOCOL, ProbeClient, run_probe
-from xspeed_probe.xray import XrayManager
+from xspeed_probe.xray import SocksPortConflictError, XrayManager
 
 logger = logging.getLogger(__name__)
 
@@ -173,7 +173,11 @@ async def _run_task(
         logger.exception("failed to start tunnel for task %s", task_id)
         return None, f"{start_error}: {exc}"
     try:
-        ready = await tunnel.wait_ready(task_id)
+        try:
+            ready = await tunnel.wait_ready(task_id)
+        except SocksPortConflictError as exc:
+            logger.error("task %s: local SOCKS port conflict: %s", task_id, exc)
+            return None, f"probe_port_conflict: {exc}"
         if not ready:
             return None, not_ready_error
         try:
