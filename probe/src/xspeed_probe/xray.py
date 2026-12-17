@@ -24,6 +24,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
@@ -316,6 +317,57 @@ def build_xray_config(
     }
 
 
+class SocksPortConflictError(RuntimeError):
+    """The local SOCKS port is held by a listener that is not our tunnel.
+
+    Raised by ``wait_ready`` so the probe can report a local
+    infrastructure failure instead of measuring (and blaming) the
+    remote VPN node through somebody else's service.
+    """
+
+
+class _Listener(Enum):
+    CLOSED = "closed"
+    SOCKS5 = "socks5"
+    FOREIGN = "foreign"
+    UNKNOWN = "unknown"
+
+
+_SOCKS5_GREETING = b"\x05\x01\x00"
+_SOCKS_HANDSHAKE_TIMEOUT = 2.0
+
+
+async def _probe_socks_listener(host: str, port: int) -> _Listener:
+    """Classify what listens on ``host:port`` using a SOCKS5 greeting.
+
+    ``CLOSED``: nothing accepts connections (yet). ``SOCKS5``: the peer
+    answered ``05 xx``. ``FOREIGN``: the peer answered with something
+    that is not SOCKS5 (e.g. an HTTP UI). ``UNKNOWN``: accepted but
+    silent or reset, treated as not ready yet.
+    """
+    try:
+        reader, writer = await asyncio.open_connection(host, port)
+    except OSError:
+        return _Listener.CLOSED
+    try:
+        writer.write(_SOCKS5_GREETING)
+        await writer.drain()
+        reply = await asyncio.wait_for(reader.read(2), _SOCKS_HANDSHAKE_TIMEOUT)
+    except (OSError, TimeoutError):
+        return _Listener.UNKNOWN
+    finally:
+        writer.close()
+        try:
+            await writer.wait_closed()
+        except OSError:
+            pass
+    if not reply:
+        return _Listener.UNKNOWN
+    if reply[0] == 0x05:
+        return _Listener.SOCKS5
+    return _Listener.FOREIGN
+
+
 def write_config(
     config: dict[str, Any],
     path: Path,
@@ -438,21 +490,22 @@ class XrayManager:
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 self._log_xray_failure(task_id, proc.returncode)
+                if (
+                    await _probe_socks_listener(self._socks_host, self._socks_port)
+                    is not _Listener.CLOSED
+                ):
+                    raise SocksPortConflictError(
+                        f"{self._socks_host}:{self._socks_port} is already taken by another process"
+                    )
                 return False
-            try:
-                reader, writer = await asyncio.open_connection(
-                    self._socks_host,
-                    self._socks_port,
+            verdict = await _probe_socks_listener(self._socks_host, self._socks_port)
+            if verdict is _Listener.SOCKS5:
+                return True
+            if verdict is _Listener.FOREIGN:
+                raise SocksPortConflictError(
+                    f"{self._socks_host}:{self._socks_port} is held by a non-SOCKS5 listener"
                 )
-            except OSError:
-                await asyncio.sleep(self._poll_interval)
-                continue
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except OSError:
-                pass
-            return True
+            await asyncio.sleep(self._poll_interval)
         logger.warning(
             "xray did not open SOCKS port within %ss (task=%s)",
             self._ready_timeout,
