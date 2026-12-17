@@ -279,5 +279,5 @@ async def test_socks_port_conflict_is_reported_as_local_failure() -> None:
         protocol="vless",
     )
     assert speed is None
-    assert error is not None and error.startswith("probe_port_conflict:")
+    assert error == "probe_port_conflict"
     assert tunnel.terminated == [9]

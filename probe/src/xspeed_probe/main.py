@@ -177,7 +177,7 @@ async def _run_task(
             ready = await tunnel.wait_ready(task_id)
         except SocksPortConflictError as exc:
             logger.error("task %s: local SOCKS port conflict: %s", task_id, exc)
-            return None, f"probe_port_conflict: {exc}"
+            return None, "probe_port_conflict"
         if not ready:
             return None, not_ready_error
         try:
